@@ -17,7 +17,10 @@ class Settings:
         default_factory=lambda: float(os.getenv("MIN_PROFIT_CENTS", "0.01"))
     )
     max_position_size: float = field(
-        default_factory=lambda: float(os.getenv("MAX_POSITION_SIZE", "100"))
+        default_factory=lambda: float(os.getenv("MAX_POSITION_SIZE", "10"))
+    )
+    max_capital: float = field(
+        default_factory=lambda: float(os.getenv("MAX_CAPITAL", "10"))
     )
     ws_reconnect_delay: int = field(
         default_factory=lambda: int(os.getenv("WEBSOCKET_RECONNECT_DELAY", "5"))
@@ -47,6 +50,12 @@ class Settings:
     )
     signature_type: int = field(
         default_factory=lambda: int(os.getenv("SIGNATURE_TYPE", "0"))
+    )
+    relayer_api_key: str = field(
+        default_factory=lambda: os.getenv("RELAYER_API_KEY", "")
+    )
+    relayer_api_key_address: str = field(
+        default_factory=lambda: os.getenv("RELAYER_API_KEY_ADDRESS", "")
     )
 
     @property

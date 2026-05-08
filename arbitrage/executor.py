@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Optional
 
 from models.market import ArbitrageOpportunity
@@ -16,6 +17,25 @@ class ArbitrageExecutor:
         if mode not in ("test", "trade"):
             raise ValueError(f"Invalid mode: {mode}. Must be 'test' or 'trade'")
         self.mode = mode
+        self._client = None
+
+    def init_client(self, private_key: str, funder: str, creds: dict, signature_type: int):
+        from py_clob_client_v2 import ClobClient
+        from py_clob_client_v2.clob_types import ApiCreds
+
+        api_creds = ApiCreds(
+            api_key=creds["api_key"],
+            api_secret=creds["api_secret"],
+            api_passphrase=creds["api_passphrase"],
+        )
+        self._client = ClobClient(
+            host="https://clob.polymarket.com",
+            chain_id=137,
+            key=private_key,
+            creds=api_creds,
+            signature_type=signature_type,
+            funder=funder,
+        )
 
     def execute(self, opportunity: ArbitrageOpportunity) -> bool:
         if self.mode == "test":
@@ -57,30 +77,42 @@ class ArbitrageExecutor:
         return True
 
     def _trade(self, opp: ArbitrageOpportunity) -> bool:
-        logger.info(
-            f"Executing arbitrage trade on: {opp.market_question[:60]}..."
-        )
-        logger.info(
-            f"  Buy YES at ${opp.yes_best_ask:.4f} | "
-            f"Buy NO at ${opp.no_best_ask:.4f} | "
-            f"Profit: ${opp.net_profit:.4f}"
-        )
+        logger.info(f"Executing arbitrage: {opp.market_question}")
+        logger.info(f"  BUY YES: {opp.shares:.0f} x ${opp.yes_best_ask:.4f} = ${opp.shares * opp.yes_best_ask:.2f}")
+        logger.info(f"  BUY NO:  {opp.shares:.0f} x ${opp.no_best_ask:.4f} = ${opp.shares * opp.no_best_ask:.2f}")
+        logger.info(f"  NET PROFIT: ${opp.net_profit:.4f} ({opp.net_profit_pct:.2f}%)")
 
-        # NOTE: Actual order placement requires:
-        #   1. L2 authentication headers (POLY_API_KEY, POLY_SECRET, POLY_PASSPHRASE)
-        #   2. EIP-712 signed order payload for each leg
-        #   3. Sufficient USDC balance
-        #
-        # The py-clob-client-v2 SDK handles this:
-        #   from py_clob_client_v2 import ClobClient, OrderArgs, PartialCreateOrderOptions
-        #   from py_clob_client_v2.order_builder.constants import BUY
-        #
-        #   client.create_and_post_order(
-        #       OrderArgs(token_id=opp.yes_token_id, price=opp.yes_best_ask,
-        #                 size=opp.shares, side=BUY),
-        #       options=PartialCreateOrderOptions(tick_size="0.01", neg_risk=False),
-        #   )
-        #
-        # This is a placeholder for the real implementation.
-        logger.warning("Real trading mode requires SDK integration and authentication")
-        return False
+        if self._client is None:
+            logger.error("CLOB client not initialized. Call init_client() first.")
+            return False
+
+        try:
+            from py_clob_client_v2.clob_types import OrderArgsV2, PartialCreateOrderOptions
+
+            tick_size = "0.01"
+            neg_risk = False
+
+            for label, token_id, price in [
+                ("YES", opp.yes_token_id, opp.yes_best_ask),
+                ("NO", opp.no_token_id, opp.no_best_ask),
+            ]:
+                order = self._client.create_and_post_order(
+                    OrderArgsV2(
+                        token_id=token_id,
+                        price=price,
+                        size=opp.shares,
+                        side="BUY",
+                    ),
+                    options=PartialCreateOrderOptions(
+                        tick_size=tick_size,
+                        neg_risk=neg_risk,
+                    ),
+                )
+                logger.info(f"  {label} order placed: {order}")
+
+            logger.info(f"ARBITRAGE EXECUTED SUCCESSFULLY")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to execute arbitrage: {e}")
+            return False

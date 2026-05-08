@@ -82,12 +82,22 @@ class LiveMarket:
     def is_reasonable(self) -> bool:
         return 0.02 <= self.up_ask <= 0.98 and 0.02 <= self.down_ask <= 0.98
 
-    def check_arb(self, shares: float, min_profit: float) -> ArbitrageOpportunity | None:
+    def max_affordable_shares(self, capital: float) -> int:
+        c = self.cost()
+        if c <= 0:
+            return 0
+        return int(capital / c)
+
+    def check_arb(self, capital: float, min_profit: float, max_shares: float = 100) -> ArbitrageOpportunity | None:
         if not self.accepting_orders:
             return None
         if self.up_ask <= 0 or self.down_ask <= 0:
             return None
         if not self.is_reasonable():
+            return None
+
+        shares = min(self.max_affordable_shares(capital), max_shares)
+        if shares < 1:
             return None
         if self.up_ask_size < shares or self.down_ask_size < shares:
             return None
@@ -129,12 +139,28 @@ class ArbitrageBot:
         self.markets: list[LiveMarket] = []
         self._running = False
 
+        if settings.mode == "trade":
+            if not all([settings.poly_api_key, settings.poly_secret, settings.poly_passphrase]):
+                logger.error("Missing L2 API credentials. Cannot start in trade mode.")
+                raise SystemExit(1)
+            self.executor.init_client(
+                private_key=settings.poly_private_key,
+                funder=settings.funder_address,
+                creds={
+                    "api_key": settings.poly_api_key,
+                    "api_secret": settings.poly_secret,
+                    "api_passphrase": settings.poly_passphrase,
+                },
+                signature_type=settings.signature_type,
+            )
+            logger.info("CLOB client initialized for trade mode")
+
     async def start(self):
         self._running = True
-        logger.info(f"Mode: {self.settings.mode.upper()}")
-        logger.info(f"Monitoring BTC/ETH/SOL 5m+15m | "
-                     f"Min profit: ${self.settings.min_profit_cents:.2f} | "
-                     f"Max shares: {self.settings.max_position_size}")
+        logger.info(f"Mode: {self.settings.mode.upper()} | "
+                     f"Capital: ${self.settings.max_capital:.2f} | "
+                     f"Max shares/trade: {self.settings.max_position_size:.0f} | "
+                     f"Min profit: ${self.settings.min_profit_cents:.2f}")
 
         self.ws = MarketWebSocket(
             on_best_bid_ask=self._on_bba,
@@ -270,8 +296,9 @@ class ArbitrageBot:
         for lm in self.markets:
             if lm.update_price(token_id, bid, ask):
                 opp = lm.check_arb(
-                    self.settings.max_position_size,
-                    self.settings.min_profit_cents,
+                    capital=self.settings.max_capital,
+                    min_profit=self.settings.min_profit_cents,
+                    max_shares=self.settings.max_position_size,
                 )
                 if opp:
                     logger.info(
@@ -279,6 +306,7 @@ class ArbitrageBot:
                         f"Up={lm.up_ask:.4f} Down={lm.down_ask:.4f} | "
                         f"Sizes={lm.up_ask_size:.0f}/{lm.down_ask_size:.0f} | "
                         f"Cost={lm.cost():.4f} | "
+                        f"Shares={opp.shares:.0f} | "
                         f"Profit=${opp.net_profit:.4f} ({opp.net_profit_pct:.2f}%)"
                     )
                     self.executor.execute(opp)
